@@ -1,1 +1,61 @@
+name: APK készítése
 
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Projekt kicsomagolása (ha zip-ként töltötted fel)
+        run: |
+          ZIP=$(ls -1 *.zip 2>/dev/null | head -n1 || true)
+          if [ -n "$ZIP" ]; then
+            echo "Kicsomagolás: $ZIP"
+            unzip -o -q "$ZIP" -d _src
+            SET=$(find _src -name settings.gradle.kts | head -n1)
+          else
+            SET=$(find . -name settings.gradle.kts -not -path "./_src/*" | head -n1)
+          fi
+          if [ -z "$SET" ]; then echo "Nem találom a projektet (settings.gradle.kts)."; exit 1; fi
+          echo "PROJ=$(dirname "$SET")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Állandó aláírókulcs beállítása
+        run: |
+          mkdir -p ~/.android
+          base64 -d "$PROJ/ci/debug.keystore.b64" > ~/.android/debug.keystore
+
+      - name: APK fordítása
+        working-directory: ${{ env.PROJ }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: APK átnevezése
+        run: cp "$PROJ/app/build/outputs/apk/debug/app-debug.apk" "katyufigyelo-${{ github.run_number }}.apk"
+
+      - name: Letölthető kiadás létrehozása
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" "katyufigyelo-${{ github.run_number }}.apk" \
+            --title "Kátyúfigyelő ${{ github.run_number }}" \
+            --notes "Töltsd le az APK-t a telefonodra, és telepítsd."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: katyufigyelo-apk
+          path: katyufigyelo-*.apk
