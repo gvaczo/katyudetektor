@@ -11,7 +11,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -52,7 +52,7 @@ jobs:
           echo "Projekt: $(dirname "$SET")"
           echo "PROJ=$(dirname "$SET")" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -73,11 +73,29 @@ jobs:
 
       - name: Aláírás ellenőrzése
         run: |
-          BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n1)
-          CERT=$("$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs "$PROJ/app/build/outputs/apk/debug/app-debug.apk" | grep -i "SHA-256 digest" | head -n1 | awk '{print $NF}')
-          echo "Aláíró tanúsítvány (SHA-256): $CERT"
-          if [ "$CERT" != "ab697a9830fed96b836d90ee7bf58598e3d4359c5d2ecaad64da129dfc94595a" ]; then
-            echo "::error::Az APK nem az állandó kulccsal készült, ezért nem települne a régi fölé. Nem adom ki."
+          APK="$PROJ/app/build/outputs/apk/debug/app-debug.apk"
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          KEY=$(keytool -list -v -keystore "$PROJ/ci/debug.keystore" -storepass android 2>/dev/null | grep -m1 'SHA256:' | awk '{print $2}' | tr -d ':' | tr 'A-F' 'a-f')
+          CERT=""
+          AS=$(find "$SDK/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n1)
+          if [ -n "$AS" ]; then
+            CERT=$("$AS" verify --print-certs "$APK" 2>/dev/null | grep -m1 -i 'SHA-256 digest' | awk '{print $NF}')
+          fi
+          if [ -z "$CERT" ]; then
+            CERT=$(keytool -printcert -jarfile "$APK" 2>/dev/null | grep -m1 'SHA256:' | awk '{print $2}' | tr -d ':' | tr 'A-F' 'a-f')
+          fi
+          echo "Kulcs a zipben: ${KEY:-nem olvasható}"
+          echo "APK aláírása:   ${CERT:-nem olvasható} (apksigner: ${AS:-nincs})"
+          if [ -z "$CERT" ]; then
+            echo "::error::Az APK aláírása nem olvasható ki, ezért nem tudom ellenőrizni. Zipben lévő kulcs: ${KEY:0:8}. apksigner: ${AS:-nincs}"
+            exit 1
+          fi
+          if [ "$CERT" != "$KEY" ]; then
+            echo "::error::Az APK aláírása (${CERT:0:8}) nem egyezik a zipben lévő kulccsal (${KEY:0:8}), ezért nem települne a régi fölé. Nem adom ki."
+            exit 1
+          fi
+          if [ "$KEY" != "ab697a9830fed96b836d90ee7bf58598e3d4359c5d2ecaad64da129dfc94595a" ]; then
+            echo "::error::A zipben lévő kulcs (${KEY:0:8}) nem az állandó kulcs (ab697a98). Ne cseréld le a zip ci mappáját."
             exit 1
           fi
           echo "CERT=$CERT" >> "$GITHUB_ENV"
