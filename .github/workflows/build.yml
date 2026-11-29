@@ -50,6 +50,12 @@ jobs:
             exit 1
           fi
           echo "Projekt: $(dirname "$SET")"
+          STAMP=$(grep -rho 'SOURCE_STAMP = "[^"]*"' "$(dirname "$SET")/app/src" 2>/dev/null | head -n1 | sed 's/SOURCE_STAMP = //')
+          if [ -z "$STAMP" ]; then
+            echo "::error::A lefordítandó zip (${ZIP:-repó}) régi verzió, nincs benne kódverzió. Töröld a régi zipeket, és töltsd fel a legújabb katyufigyelo-android.zip-et."
+            exit 1
+          fi
+          echo "Kódverzió: $STAMP"
           echo "PROJ=$(dirname "$SET")" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v5
@@ -71,13 +77,21 @@ jobs:
         working-directory: ${{ env.PROJ }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
+      - name: Aláírás az állandó kulccsal
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          AS=$(find "$SDK/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n1)
+          if [ -z "$AS" ]; then echo "::error::Nem találom az apksigner eszközt."; exit 1; fi
+          "$AS" sign --ks "$PROJ/ci/debug.keystore" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android \
+            --out "$PROJ/app-signed.apk" "$PROJ/app/build/outputs/apk/debug/app-debug.apk"
+          echo "SIGNED=$PROJ/app-signed.apk" >> "$GITHUB_ENV"
+          echo "AS=$AS" >> "$GITHUB_ENV"
+
       - name: Aláírás ellenőrzése
         run: |
-          APK="$PROJ/app/build/outputs/apk/debug/app-debug.apk"
-          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APK="$SIGNED"
           KEY=$(keytool -list -v -keystore "$PROJ/ci/debug.keystore" -storepass android 2>/dev/null | grep -m1 'SHA256:' | awk '{print $2}' | tr -d ':' | tr 'A-F' 'a-f')
           CERT=""
-          AS=$(find "$SDK/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n1)
           if [ -n "$AS" ]; then
             CERT=$("$AS" verify --print-certs "$APK" 2>/dev/null | grep -m1 -i 'SHA-256 digest' | awk '{print $NF}')
           fi
@@ -101,7 +115,7 @@ jobs:
           echo "CERT=$CERT" >> "$GITHUB_ENV"
 
       - name: APK átnevezése
-        run: cp "$PROJ/app/build/outputs/apk/debug/app-debug.apk" "katyufigyelo-${{ github.run_number }}.apk"
+        run: cp "$SIGNED" "katyufigyelo-${{ github.run_number }}.apk"
 
       - name: Letölthető kiadás létrehozása
         env:
