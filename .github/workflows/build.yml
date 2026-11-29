@@ -63,12 +63,24 @@ jobs:
 
       - name: Állandó aláírókulcs beállítása
         run: |
+          base64 -d "$PROJ/ci/debug.keystore.b64" > "$PROJ/ci/debug.keystore"
           mkdir -p ~/.android
-          base64 -d "$PROJ/ci/debug.keystore.b64" > ~/.android/debug.keystore
+          cp "$PROJ/ci/debug.keystore" ~/.android/debug.keystore
 
       - name: APK fordítása
         working-directory: ${{ env.PROJ }}
         run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Aláírás ellenőrzése
+        run: |
+          BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n1)
+          CERT=$("$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs "$PROJ/app/build/outputs/apk/debug/app-debug.apk" | grep -i "SHA-256 digest" | head -n1 | awk '{print $NF}')
+          echo "Aláíró tanúsítvány (SHA-256): $CERT"
+          if [ "$CERT" != "ab697a9830fed96b836d90ee7bf58598e3d4359c5d2ecaad64da129dfc94595a" ]; then
+            echo "::error::Az APK nem az állandó kulccsal készült, ezért nem települne a régi fölé. Nem adom ki."
+            exit 1
+          fi
+          echo "CERT=$CERT" >> "$GITHUB_ENV"
 
       - name: APK átnevezése
         run: cp "$PROJ/app/build/outputs/apk/debug/app-debug.apk" "katyufigyelo-${{ github.run_number }}.apk"
@@ -80,7 +92,7 @@ jobs:
           STAMP=$(grep -ho 'SOURCE_STAMP = "[^"]*"' -r "$PROJ/app/src" | head -n1 | sed 's/SOURCE_STAMP = //')
           gh release create "build-${{ github.run_number }}" "katyufigyelo-${{ github.run_number }}.apk" \
             --title "Kátyúfigyelő ${{ github.run_number }}" \
-            --notes "Forrás: ${SRCZIP:-repó}, kódverzió: ${STAMP}. Töltsd le az APK-t a telefonodra, és telepítsd a régi fölé (eltávolítás nélkül, különben az adatok elvesznek)."
+            --notes "Forrás: ${SRCZIP:-repó}, kódverzió: ${STAMP}, aláírás: ${CERT:0:8} (állandó kulcs). Töltsd le az APK-t a telefonodra, és telepítsd a régi fölé (eltávolítás nélkül, különben az adatok elvesznek)."
 
       - uses: actions/upload-artifact@v4
         with:
