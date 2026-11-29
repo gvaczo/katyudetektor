@@ -12,18 +12,44 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Projekt kicsomagolása (ha zip-ként töltötted fel)
+      - name: Projekt megkeresése
         run: |
-          ZIP=$(ls -1 *.zip 2>/dev/null | head -n1 || true)
-          if [ -n "$ZIP" ]; then
+          echo "A repó fájljai:"
+          find . -path ./.git -prune -o -type f -print | head -n 60
+          ZIPS=$(find . -path ./.git -prune -o -type f -iname '*.zip' -print)
+          SET=""
+          if [ -n "$ZIPS" ]; then
+            # több zip esetén a legutoljára feltöltöttet (legfrissebb commit) fordítja le
+            ZIP=""; BEST=0
+            printf '%s\n' "$ZIPS" > /tmp/zips.txt
+            while IFS= read -r Z; do
+              T=$(git log -1 --format=%ct -- "$Z" 2>/dev/null || echo 0)
+              [ -z "$T" ] && T=0
+              echo "  $Z  (feltöltve: $(date -d @$T '+%Y-%m-%d %H:%M' 2>/dev/null))"
+              if [ "$T" -ge "$BEST" ]; then BEST=$T; ZIP="$Z"; fi
+            done < /tmp/zips.txt
+            if [ "$(echo "$ZIPS" | wc -l)" -gt 1 ]; then
+              echo "::warning::Több zip is van a repóban. A legutoljára feltöltöttet fordítom: $ZIP. A régieket érdemes törölni."
+            fi
             echo "Kicsomagolás: $ZIP"
-            unzip -o -q "$ZIP" -d _src
+            echo "SRCZIP=$(basename "$ZIP")" >> "$GITHUB_ENV"
+            unzip -o -q "$ZIP" -d _src || { echo "::error::A(z) $ZIP nem csomagolható ki. Lehet, hogy sérült a feltöltés, töltsd fel újra."; exit 1; }
             SET=$(find _src -name settings.gradle.kts | head -n1)
           else
-            SET=$(find . -name settings.gradle.kts -not -path "./_src/*" | head -n1)
+            SET=$(find . -path ./.git -prune -o -name settings.gradle.kts -print | head -n1)
           fi
-          if [ -z "$SET" ]; then echo "Nem találom a projektet (settings.gradle.kts)."; exit 1; fi
+          if [ -z "$SET" ]; then
+            if [ -z "$ZIPS" ]; then
+              echo "::error::Nincs zip a repóban. Töltsd fel a katyufigyelo-android.zip fájlt: Add file, majd Upload files."
+            else
+              echo "::error::A zipben nincs Android-projekt. A katyufigyelo-android.zip fájlt töltsd fel, kicsomagolás nélkül."
+            fi
+            exit 1
+          fi
+          echo "Projekt: $(dirname "$SET")"
           echo "PROJ=$(dirname "$SET")" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v4
@@ -51,9 +77,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          STAMP=$(grep -ho 'SOURCE_STAMP = "[^"]*"' -r "$PROJ/app/src" | head -n1 | sed 's/SOURCE_STAMP = //')
           gh release create "build-${{ github.run_number }}" "katyufigyelo-${{ github.run_number }}.apk" \
             --title "Kátyúfigyelő ${{ github.run_number }}" \
-            --notes "Töltsd le az APK-t a telefonodra, és telepítsd."
+            --notes "Forrás: ${SRCZIP:-repó}, kódverzió: ${STAMP}. Töltsd le az APK-t a telefonodra, és telepítsd a régi fölé (eltávolítás nélkül, különben az adatok elvesznek)."
 
       - uses: actions/upload-artifact@v4
         with:
